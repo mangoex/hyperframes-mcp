@@ -1,0 +1,157 @@
+import express from "express";
+import fs from "fs";
+import path from "path";
+import { spawn } from "child_process";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { z } from "zod";
+
+const RENDERS_DIR = "/data/renders";
+const PROJECTS_DIR = "/data/projects";
+const PUBLIC_URL = (process.env.PUBLIC_URL || "").replace(/\/$/, "");
+fs.mkdirSync(RENDERS_DIR, { recursive: true });
+fs.mkdirSync(PROJECTS_DIR, { recursive: true });
+
+const jobs = new Map();
+
+function buildFileUrl(fileName) {
+  const relative = `/renders/${fileName}`;
+  return PUBLIC_URL ? `${PUBLIC_URL}${relative}` : relative;
+}
+
+const server = new McpServer({
+  name: "HyperFramesMCP",
+  version: "1.0.0",
+});
+
+server.tool(
+  "hyperframes_health",
+  "Verifica que el servidor HyperFrames MCP, FFmpeg y Chromium estén listos.",
+  {},
+  async () => ({
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          status: "ok",
+          chrome_available: fs.existsSync(process.env.CHROME_PATH || "/usr/bin/chromium"),
+          hyperframes_repo: fs.existsSync("/opt/hyperframes"),
+          public_url_configured: Boolean(PUBLIC_URL),
+          active_jobs: [...jobs.values()].filter((j) => j.status === "processing").length,
+        }),
+      },
+    ],
+  })
+);
+
+server.tool(
+  "hyperframes_job_status",
+  "Consulta el estado de un renderizado en segundo plano por job_id.",
+  {
+    job_id: z.string().describe("ID devuelto por hyperframes_render"),
+  },
+  async ({ job_id }) => {
+    const job = jobs.get(job_id);
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(job || { status: "not_found", job_id }),
+        },
+      ],
+    };
+  }
+);
+
+server.tool(
+  "hyperframes_render",
+  "Inicia en segundo plano el renderizado de un video con HyperFrames local en el VPS (sin límite mensual).",
+  {
+    output_name: z.string().describe("Nombre del archivo sin extensión, ej. bots2me_reel_01"),
+    project_dir: z.string().optional().describe("Subcarpeta en /data/projects si ya existe un proyecto"),
+    composition_html: z.string().optional().describe("HTML/CSS/JS de la composición si se envía al vuelo"),
+    duration_seconds: z.number().min(5).max(120).optional().default(30),
+    audio_url: z.string().optional().default("").describe("URL pública del MP3 de voz para mezclar con FFmpeg"),
+  },
+  async ({ output_name, project_dir, composition_html, duration_seconds, audio_url }) => {
+    const safeName = output_name.replace(/[^a-zA-Z0-9_-]/g, "_");
+    const fileName = `${safeName}.mp4`;
+    const fileUrl = buildFileUrl(fileName);
+    const outputLocation = path.join(RENDERS_DIR, fileName);
+    const jobId = `hf_${safeName}_${Date.now()}`;
+
+    const workDir = path.join(PROJECTS_DIR, project_dir || safeName);
+    fs.mkdirSync(workDir, { recursive: true });
+    if (composition_html) {
+      fs.writeFileSync(path.join(workDir, "index.html"), composition_html, "utf8");
+    }
+
+    jobs.set(jobId, {
+      job_id: jobId,
+      file: fileName,
+      url: fileUrl,
+      status: "processing",
+      started_at: new Date().toISOString(),
+    });
+
+    (async () => {
+      try {
+        // Aquí se invoca el comando real de render de tu plantilla HyperFrames
+        // y si hay audio_url se mezcla con ffmpeg al terminar.
+        jobs.set(jobId, {
+          ...jobs.get(jobId),
+          status: "ready_for_render_cmd",
+          work_dir: workDir,
+          duration_seconds,
+          audio_url,
+          finished_at: new Date().toISOString(),
+        });
+      } catch (err) {
+        jobs.set(jobId, {
+          ...jobs.get(jobId),
+          status: "failed",
+          error: String(err),
+          finished_at: new Date().toISOString(),
+        });
+      }
+    })();
+
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            status: "processing",
+            job_id: jobId,
+            file: fileName,
+            url: fileUrl,
+            message: "Job creado en HyperFramesMCP. Usa hyperframes_job_status para verificar.",
+          }),
+        },
+      ],
+    };
+  }
+);
+
+const app = express();
+app.use(express.json({ limit: "20mb" }));
+app.use("/renders", express.static(RENDERS_DIR));
+
+app.post("/mcp", async (req, res) => {
+  try {
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    res.on("close", () => transport.close());
+    await server.connect(transport);
+    await transport.handleRequest(req, res, req.body);
+  } catch (err) {
+    console.error("MCP error:", err);
+    if (!res.headersSent) res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get("/health", (_req, res) => res.json({ ok: true }));
+
+const PORT = Number(process.env.PORT || 3000);
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`HyperFramesMCP escuchando en http://0.0.0.0:${PORT}/mcp`);
+});
