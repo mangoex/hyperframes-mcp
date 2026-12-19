@@ -1,4 +1,4 @@
-FROM node:20-bookworm-slim
+FROM node:22-bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
@@ -17,7 +17,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm install --omit=dev
 
-# Instala el CLI local/open-source de HyperFrames o clona el repo en /opt/hyperframes
+# Clona el repo local/open-source de HyperFrames en /opt/hyperframes
 RUN git clone --depth 1 https://github.com/heygen-com/hyperframes.git /opt/hyperframes || true
 
 COPY . .
