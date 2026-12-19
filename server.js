@@ -36,7 +36,7 @@ function runCommand(cmd, args, cwd) {
 
 const server = new McpServer({
   name: "HyperFramesMCP",
-  version: "1.1.0",
+  version: "1.2.0",
 });
 
 server.tool(
@@ -49,6 +49,8 @@ server.tool(
         type: "text",
         text: JSON.stringify({
           status: "ok",
+          version: "1.2.0",
+          node_version: process.version,
           chrome_available: fs.existsSync(process.env.CHROME_PATH || "/usr/bin/chromium"),
           hyperframes_repo: fs.existsSync("/opt/hyperframes"),
           public_url: PUBLIC_URL || null,
@@ -134,10 +136,16 @@ server.tool(
 
     (async () => {
       try {
-        // 1. Intenta render con HyperFrames CLI si existe el comando
+        // 1. Render con HyperFrames CLI usando --end en lugar de --duration
         await runCommand(
           "npx",
-          ["--yes", "hyperframes", "render", "--output", rawOutput, "--duration", String(duration_seconds)],
+          [
+            "--yes",
+            "hyperframes",
+            "render",
+            "--output", rawOutput,
+            "--end", String(duration_seconds),
+          ],
           workDir
         );
 
@@ -189,7 +197,7 @@ server.tool(
             job_id: jobId,
             file: fileName,
             url: fileUrl,
-            message: "Render iniciado en HyperFramesMCP. Usa hyperframes_job_status o hyperframes_list_renders para verificar.",
+            message: "Render iniciado en HyperFramesMCP v1.2. Usa hyperframes_job_status o hyperframes_list_renders para verificar.",
           }),
         },
       ],
@@ -217,5 +225,5 @@ app.get("/health", (_req, res) => res.json({ ok: true }));
 
 const PORT = Number(process.env.PORT || 3000);
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(`HyperFramesMCP v1.1 escuchando en http://0.0.0.0:${PORT}/mcp`);
+  console.log(`HyperFramesMCP v1.2 escuchando en http://0.0.0.0:${PORT}/mcp`);
 });
